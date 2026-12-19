@@ -107,14 +107,11 @@ function bookingCard(b) {
 async function loadBookings() {
   const box = $("tab-bookings");
   try {
-    // Bookings aur (companion ke liye) rating ek saath maangte hain - pehle ek ke baad ek jaate the
-    const ratingReq = role === "companion" ? api("/api/my/rating").catch(() => null) : null;
     bookings = await api(`/api/my/bookings?role=${role}`);
     let ratingBar = "";
     if (role === "companion") {
       try {
-        const r = await ratingReq;
-        if (!r) throw new Error("no rating");
+        const r = await api("/api/my/rating");
         ratingBar = `<div class="bg-white rounded-xl border border-green/10 p-4 mb-3 flex items-center gap-3">
           <span class="text-3xl font-display font-bold text-amber-500">${r.review_count ? Number(r.avg_rating).toFixed(1) : "—"}</span>
           <div class="min-w-0"><p class="text-sm">${stars(r.review_count ? r.avg_rating : 0)}</p>
@@ -199,17 +196,16 @@ async function loadReports() {
 }
 
 // ---------- notifications ----------
-async function refreshBadge(full) {
+async function refreshBadge() {
   try {
-    // Sirf badge ke liye count_only (halka); notifications tab kholne par full list
-    const d = await api(`/api/notifications?role=${role}${full ? "" : "&count_only=1"}`);
+    const d = await api(`/api/notifications?role=${role}`);
     const b = $("notif-badge");
     b.textContent = d.unread; b.classList.toggle("hidden", !d.unread);
     return d;
   } catch (e) {}
 }
 async function loadNotifications(markRead) {
-  const d = await refreshBadge(true);
+  const d = await refreshBadge();
   if (!d) return;
   $("tab-notifications").innerHTML = d.items.length
     ? `<div class="space-y-2">${d.items.map((n) => `<div class="bg-white rounded-xl border ${n.is_read ? "border-green/10" : "border-green"} p-3 text-sm">${esc(n.message)}<p class="text-[11px] text-ink/40 mt-1">${esc(n.created_at)}</p></div>`).join("")}</div>`

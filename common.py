@@ -45,7 +45,7 @@ def current_companion():
     companion_id = session.get("companion_id")
     if not companion_id:
         return None
-    companion = db.get_companion_session(companion_id)  # halka + 15s cache (Busy sub-query har request par nahi)
+    companion = db.get_companion_status(companion_id)
     if not companion or companion["status"] in ("Suspended", "Blacklisted", "Deactivated"):
         session.pop("companion_id", None)
         return None

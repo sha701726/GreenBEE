@@ -268,8 +268,6 @@ def notifications():
         return err
     try:
         utype = role.capitalize()
-        if request.args.get("count_only"):  # badge poll: sirf ginti chahiye, 30 rows nahi
-            return jsonify({"unread": db.count_unread_notifications(utype, uid)})
         return jsonify({"items": db.list_notifications(utype, uid),
                         "unread": db.count_unread_notifications(utype, uid)})
     except Error as e:

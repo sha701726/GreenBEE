@@ -4,12 +4,9 @@ let selectedCompanion = null;
 let pendingCredential = null; // Google token, phone-modal confirm hone tak yahan hold hota hai
 
 // ---------------- GOOGLE SIGN-IN ----------------
-// Pehle sab kuch window.onload par shuru hota tha - yaani hero images/fonts/Google script sab load hone ke BAAD
-// hi session check aur nearby search chalti thi. Ab session turant (script chalte hi) shuru hota hai,
-// aur Google button tabhi banta hai jab Google ki script khud load ho jaye.
-function initGoogleSignIn() {
-  if (initGoogleSignIn.done || !(window.google && google.accounts && google.accounts.id)) return;
-  initGoogleSignIn.done = true;
+window.onload = () => {
+  restoreSession();  // pehle se logged-in hai to login/signup dobara nahi maangna
+
   google.accounts.id.initialize({
     client_id: GOOGLE_CLIENT_ID,
     callback: handleGoogleCredential
@@ -21,13 +18,7 @@ function initGoogleSignIn() {
     compact ? { type: "icon", shape: "circle", theme: "outline", size: "medium" }
             : { theme: "outline", size: "medium" }
   );
-}
-initGoogleSignIn();  // agar Google script pehle hi aa chuki ho
-const gsiScript = document.querySelector('script[src*="accounts.google.com/gsi/client"]');
-if (gsiScript) gsiScript.addEventListener("load", initGoogleSignIn);
-window.addEventListener("load", initGoogleSignIn);  // safety net
-
-restoreSession();  // pehle se logged-in hai to login/signup dobara nahi maangna
+};
 
 // Sign-in/signup ke waqt location maangta hai (browser permission prompt)
 function requestSigninLocation() {
@@ -207,8 +198,6 @@ function showSignedInUI(data) {
 
 function showSignedOutUI() {
   stopLocationUpdates();
-  nearbySeq++;  // koi purani search ka jawab ab screen par na aaye
-  clearNearbyCache();
   currentUser = null;
   currentLocation = null;
   $("google-btn").classList.remove("hidden");
@@ -233,28 +222,11 @@ async function restoreSession() {
     if (!data.logged_in) return;
 
     showSignedInUI(data);
-
-    // FAST START: isi tab mein 5 minute ke andar ki search ho chuki ho to
-    //   1) pichhle results turant dikha do,
-    //   2) GPS fix ka intezaar kiye bina pichhli location se FRESH search bhi abhi bhej do.
-    // Asli (live) location aate hi neeche wala code usse replace/refresh kar deta hai.
-    const warm = readNearbyCache();
-    let searched = false;
-    if (warm) {
-      currentLocation = { lat: warm.lat, lng: warm.lng };
-      if (warm.sort === currentSort()) renderCompanions(warm.data);
-      loadNearbyCompanions().catch(() => {});
-      searched = true;
-    }
-    const warmLoc = warm && currentLocation;
-
-    // Fresh (live) location lo + DB mein save karo. Fix milte hi search shuru ho jaati hai -
-    // location save hone (POST) ka intezaar nahi hota, dono saath chalte hain.
-    const ok = await pushLocation(() => {
-      const moved = warmLoc && distanceM(warmLoc, currentLocation) > 150;
-      if (!searched || moved) loadNearbyCompanions().catch(() => {});
-    });
-    if (!ok && currentUser) {
+    // Fresh location lo + DB mein save karo, phir nearby companions dikhao
+    const ok = await pushLocation();
+    if (ok) {
+      loadNearbyCompanions();
+    } else if (currentUser) {
       $("location-status").textContent =
         "Allow location access to see companions near you.";
     }
@@ -294,8 +266,7 @@ function getPosition() {
 }
 
 // Current location leke DB mein save karta hai. Success par true, warna false.
-// onFix (optional): GPS fix milte hi, DB save ke jawab ka intezaar kiye bina, call hota hai.
-async function pushLocation(onFix) {
+async function pushLocation() {
   if (!currentUser || !navigator.geolocation) return false;
 
   let pos;
@@ -305,7 +276,6 @@ async function pushLocation(onFix) {
     return false;  // permission denied / GPS unavailable - agli baar phir try hoga
   }
   currentLocation = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-  if (onFix) { try { onFix(); } catch (e) { /* UI hook fail ho to bhi location save hogi */ } }
 
   try {
     const res = await fetch("/api/customer/location", {
@@ -324,14 +294,12 @@ async function pushLocation(onFix) {
 
 function startLocationUpdates() {
   stopLocationUpdates();
-  locationTimer = setInterval(() => {
+  locationTimer = setInterval(async () => {
+    const ok = await pushLocation();
     // Results dikh rahe hon to unhe bhi refresh karo - companions ki nayi location search mein aa jaye
-    // (fix milte hi, save ke saath-saath)
-    pushLocation(() => {
-      if (!document.hidden && !$("results-heading").classList.contains("hidden")) {
-        loadNearbyCompanions().catch(() => {});
-      }
-    });
+    if (ok && !document.hidden && currentLocation && !$("results-heading").classList.contains("hidden")) {
+      loadNearbyCompanions().catch(() => {});
+    }
   }, LOCATION_UPDATE_MS);
 }
 
@@ -368,58 +336,20 @@ $("locate-btn").addEventListener("click", () => {
   });
 });
 
-// ---------------- NEARBY SEARCH (fast-start cache + render) ----------------
-// sessionStorage (sirf is tab mein, tab band hote hi khatam): pichhli search ki location + results.
-// Page dobara kholne/navigate karne par turant dikh jaate hain, phir fresh search unhe replace kar deti hai.
-// Isme phone/ID jaisi koi private cheez nahi hoti (wahi public card data jo search mein dikhta hai).
-const NEARBY_CACHE_KEY = "gb_last_nearby";
-const NEARBY_CACHE_MAX_AGE = 5 * 60 * 1000;
-let nearbySeq = 0;  // sirf sabse nayi search ka jawab screen par lagta hai
-
-function readNearbyCache() {
-  try {
-    const v = JSON.parse(sessionStorage.getItem(NEARBY_CACHE_KEY));
-    if (v && Date.now() - v.t < NEARBY_CACHE_MAX_AGE && isFinite(v.lat) && isFinite(v.lng) && Array.isArray(v.data)) return v;
-  } catch (e) { /* private mode / corrupt */ }
-  return null;
-}
-function writeNearbyCache(loc, sort, data) {
-  try { sessionStorage.setItem(NEARBY_CACHE_KEY, JSON.stringify({ t: Date.now(), lat: loc.lat, lng: loc.lng, sort, data })); } catch (e) {}
-}
-function clearNearbyCache() {
-  try { sessionStorage.removeItem(NEARBY_CACHE_KEY); } catch (e) {}
-}
-function currentSort() { return $("sort-select") ? $("sort-select").value : "distance"; }
-
-// Do coordinates ke beech meter mein doori (haversine)
-function distanceM(a, b) {
-  const R = 6371000, rad = Math.PI / 180;
-  const dLat = (b.lat - a.lat) * rad, dLng = (b.lng - a.lng) * rad;
-  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLng / 2) ** 2;
-  return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
-}
-
 async function loadNearbyCompanions() {
-  if (!currentLocation) return;
   // Search radius input UI se hata diya gaya hai - backend apna default (4km) use karta hai
-  const seq = ++nearbySeq;
-  const loc = currentLocation, sort = currentSort();
-  const res = await fetch(`/api/companions/nearby?lat=${loc.lat}&lng=${loc.lng}&sort=${sort}`);
+  const sort = $("sort-select") ? $("sort-select").value : "distance";
+  const res = await fetch(`/api/companions/nearby?lat=${currentLocation.lat}&lng=${currentLocation.lng}&sort=${sort}`);
   const data = await res.json();
-  if (seq !== nearbySeq || !currentUser) return;  // beech mein nayi search ya sign-out ho gaya
 
-  if (data.error) { showToast(data.error, "error"); return; }
-  writeNearbyCache(loc, sort, data);
-  renderCompanions(data);
-}
-
-function renderCompanions(data) {
   const grid = $("companion-grid");
   const heading = $("results-heading");
   const empty = $("empty-state");
+  grid.innerHTML = "";
+
+  if (data.error) { showToast(data.error, "error"); return; }
 
   if (data.length === 0) {
-    grid.innerHTML = "";
     heading.classList.add("hidden");
     empty.classList.remove("hidden");
     return;
@@ -429,16 +359,14 @@ function renderCompanions(data) {
   show(heading)
   $("results-count").textContent = `${data.length} found`;
 
-  const animate = !grid.children.length;  // pehli baar dikhne par hi fade-in; refresh par cards "flash" na karein
-  const frag = document.createDocumentFragment();  // saare cards ek saath DOM mein (baar-baar reflow nahi)
   data.forEach((c, i) => {
     const verified = c.background_check === "Passed";
     const busy = c.current_status === "Busy";
     const dayStatus = c.day_status || "available";
     const canBook = dayStatus === "available";
     const card = document.createElement("div");
-    card.className = (animate ? "card-enter " : "") + "bg-white rounded-2xl border border-green/10 p-4 sm:p-5 flex flex-col min-w-0";
-    if (animate) card.style.animationDelay = `${i * 60}ms`;
+    card.className = "card-enter bg-white rounded-2xl border border-green/10 p-4 sm:p-5 flex flex-col min-w-0";
+    card.style.animationDelay = `${i * 60}ms`;
     const initial = (c.full_name || "?").trim().charAt(0).toUpperCase();
     const photoHtml = c.has_photo
       ? `<img src="/api/companions/${c.companion_id}/photo" data-full-photo alt="${esc(c.full_name)}"
@@ -478,27 +406,28 @@ function renderCompanions(data) {
         </button>
       </div>
     `;
-    frag.appendChild(card);
+    grid.appendChild(card);
   });
 
-  grid.replaceChildren(frag);
-}
+  document.querySelectorAll(".reviews-btn").forEach(btn => {
+    btn.addEventListener("click", () => openReviews(btn.dataset.id, btn.dataset.name));
+  });
 
-// Cards re-render hote hain, isliye click listener har baar nahi - ek baar grid par (event delegation)
-$("companion-grid").addEventListener("click", (e) => {
-  const rev = e.target.closest(".reviews-btn");
-  if (rev) { openReviews(rev.dataset.id, rev.dataset.name); return; }
-  const book = e.target.closest(".book-btn");
-  if (book) { if (!book.disabled) openBookingModal(book.dataset); return; }
-  const img = e.target.closest(".companion-photo");
-  if (img) {
-    // Photo par tap karke bada/clear view (lightbox)
-    const lightboxImg = $("lightbox-img");
-    lightboxImg.src = img.src;
-    lightboxImg.alt = img.alt;
-    show($("photo-lightbox"))
-  }
-});
+  document.querySelectorAll(".book-btn:not([disabled])").forEach(btn => {
+    btn.addEventListener("click", () => openBookingModal(btn.dataset));
+  });
+
+  // Photo par tap karke bada/clear view (lightbox)
+  document.querySelectorAll(".companion-photo").forEach(img => {
+    img.addEventListener("click", () => {
+      const lightbox = $("photo-lightbox");
+      const lightboxImg = $("lightbox-img");
+      lightboxImg.src = img.src;
+      lightboxImg.alt = img.alt;
+      show(lightbox)
+    });
+  });
+}
 
 $("photo-lightbox").addEventListener("click", () => {
   const lightbox = $("photo-lightbox");

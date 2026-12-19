@@ -14,7 +14,6 @@
   const inerted = [];
 
   function lockPage() {
-    locked = true;
     document.documentElement.classList.add("lg-locked");
     gate.hidden = false;
     // Keyboard/screen-reader se peeche ka content access na ho
@@ -45,35 +44,6 @@
     "Browser ke address bar me lock/location icon par click karo → Location ko \"Allow\" karo → " +
     "phir page reload karo ya neeche button dabao.";
 
-  function showLocationError(err) {
-    if (err.code === err.PERMISSION_DENIED) {
-      show("Location access blocked hai. GreenBEE use karne ke liye location allow karna zaroori hai.",
-           DENIED_HELP, "Try again");
-    } else if (err.code === err.POSITION_UNAVAILABLE) {
-      show("Location detect nahi ho pa rahi.",
-           "Device ki location/GPS on karo aur phir try karo.", "Try again");
-    } else {
-      show("Location milne me time lag gaya.",
-           "Internet/GPS check karke phir try karo.", "Try again");
-    }
-  }
-
-  // Same options jo pehle the (high accuracy) - isse browser ki location cache mein achhi fix rehti hai,
-  // jise app.js / companion-location.js ki live-location calls (maximumAge 60s) bhi use karti hain.
-  const GATE_GEO_OPTS = { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 };
-
-  // Permission pehle se "granted" hai: site turant khol do (GPS fix ka intezaar nahi), jaanch peeche chalti rahe.
-  // Permission wapas li gayi ya GPS/location band hai to gate wapas lock ho jaata hai.
-  // Sirf TIMEOUT par lock nahi karte - slow GPS (andar/building mein) ka matlab "location band" nahi.
-  function unlockThenVerify() {
-    unlockPage();
-    navigator.geolocation.getCurrentPosition(
-      () => {},
-      (err) => { if (err.code !== err.TIMEOUT) { lockPage(); showLocationError(err); } },
-      GATE_GEO_OPTS
-    );
-  }
-
   function requestLocation(force) {
     if (busy && force !== true) return;
 
@@ -94,8 +64,19 @@
 
     navigator.geolocation.getCurrentPosition(
       () => { busy = false; unlockPage(); },
-      (err) => showLocationError(err),
-      GATE_GEO_OPTS
+      (err) => {
+        if (err.code === err.PERMISSION_DENIED) {
+          show("Location access blocked hai. GreenBEE use karne ke liye location allow karna zaroori hai.",
+               DENIED_HELP, "Try again");
+        } else if (err.code === err.POSITION_UNAVAILABLE) {
+          show("Location detect nahi ho pa rahi.",
+               "Device ki location/GPS on karo aur phir try karo.", "Try again");
+        } else {
+          show("Location milne me time lag gaya.",
+               "Internet/GPS check karke phir try karo.", "Try again");
+        }
+      },
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 }
     );
   }
 
@@ -110,7 +91,7 @@
     navigator.permissions.query({ name: "geolocation" }).then((status) => {
       const react = () => {
         if (!locked) return;
-        if (status.state === "granted") unlockThenVerify();
+        if (status.state === "granted") requestLocation(true);
         else if (status.state === "prompt") requestLocation();
         else show("Location access blocked hai. GreenBEE use karne ke liye location allow karna zaroori hai.",
                   DENIED_HELP, "Try again");

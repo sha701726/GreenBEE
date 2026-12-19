@@ -167,38 +167,6 @@ def get_connection():
         return mysql.connector.connect(**Config.DB_CONFIG)
 
 
-# ---------------- SESSION CACHE ----------------
-# Har /api/ request par "ye logged-in user abhi bhi Active hai?" check hota hai (current_customer /
-# current_companion). Pehle har baar DB round-trip (+ pool reset) lagta tha. Ab 15 second ka chhota cache.
-#  - Sirf identity/status (naam, photo-flag, status) cache hota hai - LOCATION, Show/Hide switch, bookings nahi.
-#  - customer/companion table par koi bhi UPDATE (_exec se: profile, status, deactivate, admin) turant cache saaf kar deta hai.
-#  - SESSION_CACHE_TTL=0 set karne par cache poori tarah band.
-_SESSION_TTL = float(os.getenv("SESSION_CACHE_TTL", "15"))
-_session_cache = {}
-_session_lock = threading.Lock()
-
-
-def _session_cached(role, user_id, loader):
-    if _SESSION_TTL <= 0:
-        return loader(user_id)
-    key, now = (role, user_id), time.monotonic()
-    hit = _session_cache.get(key)
-    if hit and hit[0] > now:
-        return dict(hit[1])  # copy: caller badle to cache na bigde
-    value = loader(user_id)
-    if value:  # "nahi mila" cache nahi karte
-        with _session_lock:
-            if len(_session_cache) > 5000:
-                _session_cache.clear()
-            _session_cache[key] = (now + _SESSION_TTL, dict(value))
-    return value
-
-
-def invalidate_sessions():
-    with _session_lock:
-        _session_cache.clear()
-
-
 # ---------------- CUSTOMER ----------------
 def find_customer_by_google_id(google_id):
     conn = None
@@ -226,11 +194,7 @@ def find_customer_by_email(email):
 
 
 def get_customer_by_id(customer_id):
-    """Session se aaye customer_id ko verify/load karne ke liye (naam + status). 15s cache (upar dekho)."""
-    return _session_cached("customer", customer_id, _load_customer)
-
-
-def _load_customer(customer_id):
+    """Session se aaye customer_id ko verify/load karne ke liye (naam + status)."""
     conn = None
     try:
         conn = get_connection()
@@ -407,25 +371,6 @@ def get_companion_photo(companion_id):
         if not row or row[0] is None:
             return None, None
         return row[0], row[1]
-    finally:
-        if conn and conn.is_connected():
-            conn.close()
-
-
-def get_companion_session(companion_id):
-    """Session check ke liye halka lookup (id, naam, status, photo-flag) - Busy/Available sub-query nahi. 15s cache."""
-    return _session_cached("companion", companion_id, _load_companion_session)
-
-
-def _load_companion_session(companion_id):
-    conn = None
-    try:
-        conn = get_connection()
-        cursor = conn.cursor(dictionary=True)
-        cursor.execute(
-            "SELECT companion_id, full_name, status, (photo IS NOT NULL) AS has_photo "
-            "FROM companion WHERE companion_id = %s", (companion_id,))
-        return cursor.fetchone()
     finally:
         if conn and conn.is_connected():
             conn.close()
@@ -770,8 +715,6 @@ def _exec(sql, params=(), fetch=None, insert=False):
         if fetch == "all":
             return cursor.fetchall()
         conn.commit()
-        if sql.lstrip()[:16].upper() in ("UPDATE CUSTOMER ", "UPDATE COMPANION"):
-            invalidate_sessions()  # naam/status/photo badla - session cache purana na rahe
         return cursor.lastrowid if insert else cursor.rowcount
     finally:
         if conn and conn.is_connected():

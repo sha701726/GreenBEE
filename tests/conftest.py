@@ -48,7 +48,6 @@ def clean_db(app_module):
     cur.execute("SET FOREIGN_KEY_CHECKS=1")
     conn.commit()
     conn.close()
-    db.invalidate_sessions()  # tables truncate hone par IDs dobara 1 se shuru hote hain - purana session cache saaf
     import ratelimit
     ratelimit.reset()
     yield

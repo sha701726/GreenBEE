@@ -57,21 +57,14 @@ if Config.SECRET_KEY == "dev-key":
           "Production mein .env / Render mein strong secret key zaroor set karo (sessions ke liye).")
 
 
-_asset_versions = {}
-
-
 @app.template_global()
 def asset(filename):
-    """url_for('static') + ?v=<mtime>: file badalte hi URL badal jaata hai, isliye lamba browser cache safe hai.
-    Production mein mtime ek hi baar padhte hain (har page render par ~15 disk stat nahi); debug mein har baar."""
-    version = None if app.debug else _asset_versions.get(filename)
-    if version is None:
-        try:
-            version = int(os.path.getmtime(os.path.join(app.static_folder, filename)))
-        except OSError:
-            version = 0
-        if not app.debug:
-            _asset_versions[filename] = version
+    """url_for('static') + ?v=<mtime>: file badalte hi URL badal jaata hai, isliye lamba browser cache safe hai."""
+    path = os.path.join(app.static_folder, filename)
+    try:
+        version = int(os.path.getmtime(path))
+    except OSError:
+        version = 0
     return url_for("static", filename=filename, v=version)
 
 
@@ -250,9 +243,8 @@ def get_companion_photo(companion_id):
         if not photo_bytes:
             return jsonify({"error": "No photo for this companion"}), 404
         resp = Response(photo_bytes, mimetype=photo_type or "image/jpeg")
-        resp.headers["Cache-Control"] = "public, max-age=3600"  # /api/ ke no-store ko override: photo baar-baar download na ho
-        resp.add_etag()                  # browser dobara maange to body ki jagah sirf 304 (photo 5MB tak ho sakti hai)
-        return resp.make_conditional(request)
+        resp.headers["Cache-Control"] = "public, max-age=300"  # /api/ ke no-store ko override: photo baar-baar download na ho
+        return resp
     except Error as e:
         return db_error(e)
 
@@ -290,7 +282,7 @@ def get_companion_status(companion_id):
         return jsonify({"error": "Please sign in as this companion"}), 401
 
     try:
-        result = db.get_companion_status(companion_id)  # fresh (cache nahi) - Show/Hide aur Busy turant sahi dikhna chahiye
+        result = db.get_companion_status(companion_id)
         if not result:
             return jsonify({"error": "Companion not found"}), 404
         return jsonify(result)
